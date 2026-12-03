@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jerk Off Milky's Feet</title>
+<style>
+  :root { --bg:#ffffff; --ink:#111111; box-sizing:border-box;
+    padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#1c1c1e; --ink:#f2f0ea; } }
+  :root[data-theme="dark"] { --bg:#1c1c1e; --ink:#f2f0ea; }
+  html, body { height:100%; margin:0; background:var(--bg); }
+  body { display:flex; align-items:center; justify-content:center; }
+  canvas { max-width:100%; max-height:100%; touch-action:none; }
+  #mode { position:fixed; top:calc(env(safe-area-inset-top,0px) + 12px); right:12px; display:flex; border:1.5px solid var(--ink); border-radius:999px; overflow:hidden; font:600 14px system-ui,sans-serif; }
+  #mode button { all:unset; cursor:pointer; padding:7px 14px; color:var(--ink); }
+  #mode button:focus-visible { outline:2px solid var(--ink); outline-offset:-4px; }
+  #mode button.on { background:var(--ink); color:var(--bg); }
+</style>
+</head>
+<body>
+<canvas id="c" width="1200" height="820"></canvas>
+<div id="mode" role="group" aria-label="Mode"><button data-m="auto" class="on">Auto</button><button data-m="manual">Manual</button></div>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const ease = t => t < .5 ? 2*t*t : 1 - Math.pow(-2*t + 2, 2) / 2;
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (t, a = 0, b = 1) => Math.max(a, Math.min(b, t));
+const tri = (u, a, b, c) => u < 0 ? lerp(b, a, -u) : lerp(b, c, u); // value at u=-1, 0, 1
+const G = s => Math.exp(-Math.pow(Math.abs(s), 2.6));
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+// ---- shapes traced from the drawings (original coordinates) ----
+const PALM = [[-60,52],[-52,24],[-62,10],[-52,-2],[-60,-16],[-46,-36],[-7,-62],[20,-68],[46,-52],[60,-26],[58,14],[48,42],[33,60],[-2,68],[-42,64]];
+const BODY = [[55,183],[100,178],[150,182],[200,175],[245,172],[265,195],[272,230],[268,265],[250,290],[225,315],[215,345],[205,400],[195,470],[190,520],[185,560],[170,600],[140,630],[110,634],[85,625],[72,600],[72,570],[85,545],[105,515],[115,490],[122,440],[122,390],[115,350],[100,325],[75,310],[48,290],[30,262],[26,230],[35,205]];
+const TOES = [
+  [[14,95],[22,60],[45,25],[75,8],[105,8],[128,25],[138,60],[134,100],[122,125],[118,150],[110,170],[85,180],[55,182],[35,165],[20,135]],
+  [[120,135],[124,115],[140,108],[160,118],[166,140],[160,165],[145,182],[125,182],[119,160]],
+  [[165,150],[172,130],[190,124],[206,134],[205,160],[195,180],[175,183],[163,170]],
+  [[208,155],[214,136],[232,130],[246,142],[246,170],[238,185],[220,182],[208,170]],
+  [[240,175],[246,155],[262,150],[278,160],[278,180],[265,192],[248,190]]
+];
+const CL = [[0,150],[230,149],[300,152],[400,163],[480,155],[520,148],[560,135],[600,121],[640,110]]; // foot centerline (y, x)
+function cxAt(y) {
+  if (y <= CL[0][0]) return CL[0][1];
+  for (let i = 1; i < CL.length; i++) if (y <= CL[i][0]) return lerp(CL[i-1][1], CL[i][1], (y - CL[i-1][0]) / (CL[i][0] - CL[i-1][0]));
+  return CL[CL.length - 1][1];
+}
+function dense(p) {
+  const n = p.length, out = [], P = i => p[(i + n) % n];
+  for (let i = 0; i < n; i++) {
+    const a = P(i - 1), b = P(i), c = P(i + 1), d = P(i + 2);
+    for (let k = 0; k < 8; k++) {
+      const t = k / 8, t2 = t * t, t3 = t2 * t;
+      const f = j => 0.5 * (2*b[j] + (-a[j] + c[j]) * t + (2*a[j] - 5*b[j] + 4*c[j] - d[j]) * t2 + (-a[j] + 3*b[j] - 3*c[j] + d[j]) * t3);
+      out.push([f(0), f(1)]);
+    }
+  }
+  return out;
+}
+const BD = dense(BODY), TD = TOES.map(dense);
+
+// open hand (traced) and fist, resampled to the same point count so the hand can morph between them
+const HAND_OPEN = [[270,12],[300,14],[318,35],[318,95],[330,120],[350,132],[380,148],[400,170],[408,200],[407,240],[398,270],[380,300],[345,325],[300,342],[255,352],[200,355],[150,360],[120,372],[90,378],[68,375],[54,355],[56,335],[70,320],[100,305],[135,295],[158,288],[162,275],[152,268],[110,265],[60,268],[30,262],[22,245],[30,225],[50,208],[90,200],[140,202],[172,205],[178,192],[165,182],[120,180],[70,178],[40,170],[27,155],[35,135],[60,122],[100,118],[140,125],[185,133],[235,136],[252,125],[250,100],[225,85],[215,60],[222,35],[240,18]].map(([x, y]) => [(x - 290) * 0.5, (y - 235) * 0.5]);
+function resample(p, n) {
+  const m = p.length, L = [0];
+  for (let i = 0; i < m; i++) { const a = p[i], b = p[(i + 1) % m]; L.push(L[i] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+  const out = []; let seg = 0;
+  for (let j = 0; j < n; j++) {
+    const d = L[m] * j / n;
+    while (L[seg + 1] < d) seg++;
+    const a = p[seg], b = p[(seg + 1) % m], t = (d - L[seg]) / (L[seg + 1] - L[seg] || 1);
+    out.push([lerp(a[0], b[0], t), lerp(a[1], b[1], t)]);
+  }
+  return out;
+}
+const NH = 96;
+const HOPEN = resample(dense(HAND_OPEN), NH), HFIST = resample(dense([...PALM.slice(7), ...PALM.slice(0, 7)]), NH);
+
+// width of the foot body at each row, used to conserve its area
+const W0 = new Array(701).fill(0);
+for (let y = 0; y <= 700; y++) {
+  const xs = [];
+  for (let i = 0; i < BD.length; i++) {
+    const [x1, y1] = BD[i], [x2, y2] = BD[(i + 1) % BD.length];
+    if ((y1 <= y && y2 > y) || (y2 <= y && y1 > y)) xs.push(x1 + (x2 - x1) * (y - y1) / (y2 - y1));
+  }
+  xs.sort((a, b) => a - b);
+  for (let j = 0; j + 1 < xs.length; j += 2) W0[y] += xs[j + 1] - xs[j];
+}
+let A0 = 0; for (let y = 170; y <= 645; y += 3) A0 += W0[y] * 3;
+
+const S = 1.11, OY = 70, OX0 = 600 - 150 * S, HS = 0.95; // foot scale, top margin, left offset, hand scale
+let HYO = null; // manual mode: grip row chosen by the mouse
+const handY = u => HYO !== null ? HYO : tri(u, 335, 420, 520);
+
+// The heel is the anchored base. The foot is a bendy doorstop: one spring-loaded bend angle (th)
+// that grows toward the top, so the foot curves like a bent spring instead of tilting like a stiff rod.
+const PX = 115, PY = 634, SPAN = 470, HMAX = 1.5, HN = 60;
+let th = 0, thv = 0, th2 = 0, th2v = 0; // th2: extra curl at the tip so it lags and whips. tip bend (rad, clockwise = top leans right) and its speed
+const TH_K = 150, TH_C = 9, MAXTH = 2.4, K2 = 260, C2 = 7; // MAXTH ~ 140 degrees at the tip: it can curl right over   // stiff spring, heavy damping: snaps, thuds, settles
+let ez = 0, ezv = 0; const EZ_K = 170, EZ_C = 5; // squash and stretch along the foot (the sproing)
+function stepFoot(dt, torque, lift) {
+  const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
+  for (let i = 0; i < n; i++) {
+    const acc = -TH_K * th * (1 + (th / 1.6) * (th / 1.6)) - TH_C * thv + torque; // stiffens smoothly the further it bends
+    thv += acc * h; th += thv * h;
+    th2v += (-K2 * th2 - C2 * th2v - 0.08 * acc) * h; th2 = clamp(th2 + th2v * h, -0.4, 0.4); // tip lags behind the base
+    ezv += (-EZ_K * ez - EZ_C * ezv + lift) * h; ez = clamp(ez + ezv * h, -0.1, 0.15);
+    if (Math.abs(th) > MAXTH) { th = Math.sign(th) * MAXTH; thv = 0; } // safety only, never reached in normal play
+  }
+}
+const phiAt = hh => th * Math.pow(Math.max(0, hh), 1.2) + th2 * Math.pow(Math.max(0, hh), 3); // local bend angle at height hh above the heel
+const SPX = new Array(HN + 1).fill(0), SPY = new Array(HN + 1).fill(0);
+function buildSpine() {
+  const d = SPAN * HMAX / HN;
+  for (let i = 1; i <= HN; i++) {
+    const p = phiAt((i - 0.5) / HN * HMAX);
+    SPX[i] = SPX[i - 1] + Math.sin(p) * d; SPY[i] = SPY[i - 1] + Math.cos(p) * d;
+  }
+}
+function spineAt(hh) {
+  const f = clamp(hh, 0, HMAX) / HMAX * HN, i = Math.min(HN - 1, Math.floor(f)), t = f - i;
+  return [lerp(SPX[i], SPX[i + 1], t), lerp(SPY[i], SPY[i + 1], t)];
+}
+function rotP(x, y) { // original foot coords -> bent coords
+  const hh = (PY - y) / SPAN;
+  if (hh <= 0) return [x, y];
+  const [sx, sy] = spineAt(hh), p = phiAt(hh), l = x - PX;
+  const rx = PX + sx + l * Math.cos(p), ry = PY - sy + l * Math.sin(p);
+  return [PX + (rx - PX) * (1 - 0.4 * ez), PY + (ry - PY) * (1 + ez)];
+}
+
+// The hand squeezes only the part it grips. That mass is displaced to the flesh right next to
+// the hand (more on the side it is moving toward), and k is solved each frame so total area is conserved.
+function shape(u, grip, wD) {
+  const hyO = handY(u), sq = clamp(grip, -0.5, 1.3) * 0.5, wU = 1 - wD, D = 90, SB = 45;
+  const fy = (y, k) => Math.max(0.25, 1 - sq * G((y - hyO) / 45) + k * (wU * G((y - (hyO - D)) / SB) + wD * G((y - (hyO + D)) / SB)));
+  const ys = (y, k) => y - 16 * k * wU * (1 - smooth(hyO - 170, hyO - 40, y)) + 16 * k * wD * smooth(hyO + 40, hyO + 170, y);
+  const area = k => { let a = 0; for (let y = 170; y <= 645; y += 3) a += W0[y] * fy(y, k) * Math.max(0.2, (ys(y + 1, k) - ys(y - 1, k)) / 2) * 3; return a; };
+  let lo = -3, hi = 10;
+  for (let i = 0; i < 22; i++) { const m = (lo + hi) / 2; if (area(m) < A0) lo = m; else hi = m; }
+  return { fy, ys, k: (lo + hi) / 2, hyO };
+}
+
+function poly(pts, fill) {
+  g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath();
+  if (fill) { g.fillStyle = css('--bg'); g.fill(); }
+  g.stroke();
+}
+function foot(P, T) {
+  const out = (x, y) => { const [rx, ry] = rotP(x, y); return [OX0 + rx * S, OY + ry * S]; };
+  poly(BD.map(([x, y]) => {
+    const cx = cxAt(y), f = P.fy(y, P.k);
+    return out(cx + (x - cx) * f, P.ys(y, P.k));
+  }), true);
+  // the toes are one rigid group clipped to the top edge: they ride the bent foot and tilt with it
+  const ay = P.ys(180, P.k), [bx, by] = rotP(150, ay), ph = phiAt((PY - ay) / SPAN), c = Math.cos(ph), s = Math.sin(ph);
+  TD.forEach(t => poly(t.map(([x, y]) => {
+    const dx = x - 150, dy = y - 180;
+    return [OX0 + (bx + dx * c - dy * s) * S, OY + (by + dx * s + dy * c) * S];
+  }), true));
+}
+
+function smoothClosed(p) {
+  const n = p.length, Q = i => p[(i + n) % n];
+  g.beginPath(); g.moveTo(p[0][0], p[0][1]);
+  for (let i = 0; i < n; i++) {
+    const a = Q(i - 1), b = Q(i), c = Q(i + 1), d = Q(i + 2);
+    g.bezierCurveTo(b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6,
+                    c[0] - (d[0] - b[0]) / 6, c[1] - (d[1] - b[1]) / 6, c[0], c[1]);
+  }
+  g.closePath(); g.fillStyle = css('--bg'); g.fill(); g.stroke();
+}
+let HYS = null; // manual mode: hand's screen y
+function hand(ox, u, grip, P, T) {
+  const hy = HYS !== null ? HYS : OY + S * rotP(cxAt(P.hyO), P.hyO)[1];
+  const sx = 1, sy = 1; // the hand never squashes or stretches; only the open/fist morph changes its shape
+  const ph = phiAt((PY - P.hyO) / SPAN), c = Math.cos(ph), s = Math.sin(ph); // palm tilts with the bend there
+  const gm = clamp(grip, 0, 1); // 0 = open hand, 1 = fist (clamped so the release bounce can't over-stretch the fingers)
+  smoothClosed(HOPEN.map((p, i) => {
+    const X = lerp(p[0], HFIST[i][0], gm) * sx * HS, Y = lerp(p[1], HFIST[i][1], gm) * sy * HS;
+    return [ox + X * c - Y * s, hy + X * s + Y * c];
+  }));
+}
+
+// ---- timeline (seconds) ----
+const T_IN = 1.0, T_ARRIVE = 1.8, T_SLIDE = 2.3;
+// each stroke is faster than the one before; it resets when the hand leaves and comes back
+const STOPS = [0, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, 0];
+const STROKES = [];
+{ let t0 = 0;
+  STOPS.slice(1).forEach((b, i) => {
+    const a = STOPS[i], isLast = i === STOPS.length - 2;
+    const d = isLast ? 0.3 : Math.abs(b - a) / Math.min(14, 2.2 * Math.pow(1.4, i));
+    STROKES.push({ a, b, t0, d }); t0 += d;
+  });
+}
+const SLIDE_LEN = STROKES[STROKES.length - 1].t0 + STROKES[STROKES.length - 1].d;
+const T_RELEASE = T_SLIDE + SLIDE_LEN, T_LEAVE = T_RELEASE + 0.9, T_GONE = T_LEAVE + 0.8, LOOP = T_GONE + 0.4;
+
+// grip is a spring: firm when squeezing, one quick fleshy overshoot when released
+let gx = 0, gv = 0, lastMs = 0, bl = 0.5; // bl: share of displaced mass that goes below the hand
+function stepGrip(dt, target, k, c) {
+  const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
+  for (let i = 0; i < n; i++) { gv += (k * (target - gx) - c * gv) * h; gx += gv * h; }
+}
+
+let prevMy = null, vf = 0; // manual: last mouse row and its smoothed vertical speed
+let mode = 'auto', T0 = 0;
+const M = { x: 900, y: 330, tx: 900, ty: 330, down: false, grabbed: false };
+
+function frame(ms) {
+  const T = ms / 1000;
+  const dt = Math.min(0.033, Math.max(0, (ms - lastMs) / 1000)); lastMs = ms;
+  let u = 0, v = 0, ox = 1400, torque = 0, lift = 0, showHand = false;
+
+  if (mode === 'auto') {
+    HYO = null; HYS = null;
+    const t = (T - T0) % LOOP;
+    if (t >= T_SLIDE && t < T_RELEASE) {
+      const lt = t - T_SLIDE;
+      const st = STROKES.find(s => lt < s.t0 + s.d) || STROKES[STROKES.length - 1];
+      const k = clamp((lt - st.t0) / st.d);
+      u = lerp(st.a, st.b, (1 - Math.cos(Math.PI * k)) / 2);
+      v = (st.b - st.a) * Math.sin(Math.PI * k) * Math.PI / 2 / st.d;
+    }
+    const HX = OX0 + S * rotP(cxAt(handY(u)), handY(u))[0];
+    if (t >= T_IN && t < T_ARRIVE) ox = lerp(1400, HX, ease((t - T_IN) / (T_ARRIVE - T_IN)));
+    else if (t >= T_ARRIVE && t < T_LEAVE) ox = HX;
+    else if (t >= T_LEAVE && t < T_GONE) ox = lerp(HX, 1400, ease((t - T_LEAVE) / (T_GONE - T_LEAVE)));
+    if (t >= T_ARRIVE && t < T_RELEASE) stepGrip(dt, 1, 260, 26);  // firm squeeze
+    else stepGrip(dt, 0, 300, 17);                                   // one fleshy overshoot, then settles
+    // the hand is the only thing that pushes the foot: sliding drags it side to side, squeezing jolts it
+    const contact = t >= T_ARRIVE && t < T_LEAVE;
+    torque = ((PY - handY(u)) / SPAN) * (contact ? clamp(gx, 0, 1) * 15 * Math.tanh(v / 5) - 6 * gv : 0);
+    if (contact) lift = EZ_K * 0.04 * clamp(gx, 0, 1) * Math.tanh(-v / 5); // sliding up drags the foot up a little
+    showHand = ox < 1300;
+  } else {
+    // manual: the hand follows the mouse, pressing on the foot grabs it
+    const kk = 1 - Math.exp(-dt * 22);
+    M.x += (M.tx - M.x) * kk; M.y += (M.ty - M.y) * kk;
+    const mxo = (M.x - OX0) / S, myo = (M.y - OY) / S;
+    if (!M.down) M.grabbed = false;
+    else if (!M.grabbed && myo > 185 && myo < 630 &&
+             Math.abs(mxo - rotP(cxAt(myo), myo)[0]) < W0[clamp(Math.round(myo), 0, 700)] / 2 + 25) {
+      M.grabbed = true; HYO = clamp(myo, 300, 520);
+    }
+    stepGrip(dt, M.grabbed ? 1 : 0, M.grabbed ? 260 : 300, M.grabbed ? 26 : 17);
+    let offset = 0, pull = 0;
+    if (M.grabbed) {
+      const prev = HYO;
+      HYO += (clamp(myo, 300, 520) - HYO) * (1 - Math.exp(-dt * 30)); // slide along the foot
+      v = clamp((HYO - prev) / Math.max(dt, 0.001) / 95, -20, 20);
+      const vyo = prevMy === null ? 0 : (myo - prevMy) / Math.max(dt, 0.001); prevMy = myo;
+      vf += (clamp(vyo, -3000, 3000) - vf) * (1 - Math.exp(-dt * 15));
+      // any upward tug stretches the foot a little (down compresses a hair), not only past the hand's limit
+      lift = EZ_K * (clamp(-vf * 0.00012, -0.03, 0.07) + clamp((HYO - myo) * 0.0006, -0.03, 0.05));
+      const [fx, fy] = rotP(cxAt(HYO), HYO), fxS = OX0 + S * fx;
+      offset = 240 * Math.tanh((M.x - fxS) / 240);                              // mouse pull shakes the foot...
+      // the grip point is pulled toward the mouse by a soft-limited force. Its torque about the heel is force x lever,
+      // so the same drag bends the foot far more when held near the toes than when held near the heel.
+      const dxm = mxo - fx, dym = myo - fy, dm = Math.hypot(dxm, dym) || 1;
+      const Fm = 650 * Math.tanh(dm / 650), Fx = Fm * dxm / dm, Fy = Fm * dym / dm;
+      pull = (-(fy - PY) * Fx + (fx - PX) * Fy) / SPAN * (1 - 0.4 * clamp((HYO - 300) / 220, 0, 1));
+      ox = fxS; HYS = OY + S * fy;                                       // ...but the hand stays clamped on the spine
+    } else { ox = M.x; HYS = M.y; prevMy = null; vf = 0; }
+    const hy0 = HYO === null ? 420 : HYO;
+    u = hy0 <= 420 ? clamp((hy0 - 420) / 85, -1, 0) : clamp((hy0 - 420) / 100, 0, 1);
+    const held = M.grabbed || Math.abs(gx) > 0.03;
+    torque = (M.grabbed ? pull : 0) - (held ? ((PY - hy0) / SPAN) * 6 * gv : 0);
+    showHand = true;
+  }
+
+  bl += (0.5 + 0.4 * clamp(v / 4, -1, 1) - bl) * (1 - Math.exp(-dt * 12));
+  stepFoot(dt, torque, 2 * gv + lift); buildSpine();
+  const P = shape(u, gx, bl);
+  g.fillStyle = css('--bg'); g.fillRect(0, 0, cv.width, cv.height);
+  g.strokeStyle = css('--ink'); g.lineWidth = 2.5; g.lineCap = 'round'; g.lineJoin = 'round';
+  foot(P, T);
+  if (showHand) hand(ox, u, gx, P, T);
+  requestAnimationFrame(frame);
+}
+
+// ---- mode toggle + mouse ----
+function setMode(m) {
+  mode = m; M.down = false; M.grabbed = false;
+  if (m === 'auto') T0 = performance.now() / 1000; else { M.x = M.tx = 900; M.y = M.ty = 330; HYO = null; }
+  cv.style.cursor = m === 'manual' ? 'none' : 'default';
+  document.querySelectorAll('#mode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+}
+document.querySelectorAll('#mode button').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
+function pos(e) {
+  const r = cv.getBoundingClientRect();
+  M.tx = (e.clientX - r.left) * cv.width / r.width; M.ty = (e.clientY - r.top) * cv.height / r.height;
+}
+cv.addEventListener('pointermove', e => { if (mode === 'manual') pos(e); });
+cv.addEventListener('pointerdown', e => {
+  if (mode !== 'manual') return;
+  pos(e); M.x = M.tx; M.y = M.ty; M.down = true; cv.setPointerCapture(e.pointerId);
+});
+const release = () => { M.down = false; };
+cv.addEventListener('pointerup', release); cv.addEventListener('pointercancel', release);
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
