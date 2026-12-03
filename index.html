@@ -19,7 +19,7 @@
 </style>
 </head>
 <body>
-<canvas id="c" width="1200" height="820"></canvas>
+<canvas id="c" width="1200" height="960"></canvas>
 <div id="mode" role="group" aria-label="Mode"><button data-m="auto" class="on">Auto</button><button data-m="manual">Manual</button></div>
 <script>
 const cv = document.getElementById('c'), g = cv.getContext('2d');
@@ -61,6 +61,151 @@ function dense(p) {
 }
 const BD = dense(BODY), TD = TOES.map(dense);
 
+// each toe can be pinched and stretched on its own: base on the foot, tip free, springy
+const TOE_GEO = TD.map(t => {
+  const mx = t.reduce((a, p) => a + p[0], 0) / t.length, my = t.reduce((a, p) => a + p[1], 0) / t.length;
+  const bx = mx, by = Math.max(...t.map(p => p[1])) - 6;
+  const al = Math.hypot(mx - bx, my - by), a = [(mx - bx) / al, (my - by) / al];
+  let tip = t[0], L = 0;
+  t.forEach(p => { const d = (p[0] - bx) * a[0] + (p[1] - by) * a[1]; if (d > L) { L = d; tip = p; } });
+  return { bx, by, tip, L, a, n: [-a[1], a[0]], max: clamp(0.68 * L, 52, 100) }; // max: how far the tip can be pulled
+});
+// a toe only stretches outward, with a little sideways give: never back down into the foot
+function limitPull(i, dx, dy) {
+  const { a, n, max } = TOE_GEO[i];
+  const s = Math.max(0, dx * a[0] + dy * a[1]), across = dx * n[0] + dy * n[1];
+  const side = 0.25 * max + 0.45 * s;
+  const l = side * Math.tanh(across / side);
+  const d = Math.hypot(s, l);
+  if (d < 1e-6) return [0, 0];
+  const k = max * Math.tanh(d / (1.25 * max)) / d; // stiff: takes a long drag to reach the limit
+  return [(a[0] * s + n[0] * l) * k, (a[1] * s + n[1] * l) * k];
+}
+const TS = TD.map(() => ({ x: 0, y: 0, vx: 0, vy: 0, p: 0, vp: 0, on: false })); // tip displacement, pinch amount, and their speeds
+// handle 5: a second grip on the big toe's left flank, tugged out to the left
+const SIDE = (() => {
+  const g0 = TOE_GEO[0], at = p => [(p[0] - g0.bx) * g0.a[0] + (p[1] - g0.by) * g0.a[1], (p[0] - g0.bx) * g0.n[0] + (p[1] - g0.by) * g0.n[1]];
+  const s0 = 0.5 * g0.L; let idx = 0, low = 0;
+  TD[0].forEach((p, i) => { const [s, l] = at(p); if (Math.abs(s - s0) < 12 && l < low) { low = l; idx = i; } });
+  return { at, idx, s0: at(TD[0][idx])[0], l0: -low, R: 78 };
+})();
+TOE_GEO.push({ a: [-TOE_GEO[0].n[0], -TOE_GEO[0].n[1]], n: TOE_GEO[0].a, L: 80, max: 80 });
+TS.push({ x: 0, y: 0, vx: 0, vy: 0, p: 0, vp: 0, on: false });
+function deformSide(p) {
+  const q = TS[5];
+  if (Math.abs(q.x) + Math.abs(q.y) < 0.02) return [0, 0];
+  const [s, l] = SIDE.at(p), u = clamp(Math.abs(s - SIDE.s0) / SIDE.R);
+  const w = Math.pow(1 - u * u, 3) * smooth(0, 0.85 * SIDE.l0, -l); // a pointed tent on that flank only
+  return [q.x * w, q.y * w];
+}
+function limitSide(dx, dy) {
+  const { a, n } = TOE_GEO[5];
+  const out = 82 * Math.tanh(Math.max(0, dx * a[0] + dy * a[1]) / 100), up = 14 * Math.tanh((dx * n[0] + dy * n[1]) / 60);
+  return [a[0] * out + n[0] * up, a[1] * out + n[1] * up];
+}
+// the big toe's own spine, base to tip: the hand can grip it, stroke along it, bend and stretch it
+const ST = { s: 60, g: 0, gv: 0, th: 0, thv: 0, ez: 0, ezv: 0 };
+function stepStroke(dt, on, bend, lift) {
+  const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
+  for (let i = 0; i < n; i++) {
+    ST.gv += ((on ? 260 : 300) * ((on ? 1 : 0) - ST.g) - (on ? 26 : 17) * ST.gv) * h; ST.g += ST.gv * h;
+    ST.thv += (170 * (bend - ST.th) - 11 * ST.thv) * h; ST.th = clamp(ST.th + ST.thv * h, -1.1, 0.5);
+    ST.ezv += (-190 * ST.ez - 9 * ST.ezv + lift) * h; ST.ez = clamp(ST.ez + ST.ezv * h, -0.08, 0.42);
+  }
+}
+function toeSpine(s) { // [sideways, along] position and bend angle at distance s up the big toe
+  const L = TOE_GEO[0].L, phi = v => ST.th * Math.pow(clamp(v / L, 0, 1.2), 1.2), d = s / 24;
+  let x = 0, y = 0;
+  for (let i = 0; i < 24; i++) { const f = phi((i + 0.5) * d); x += Math.sin(f) * d; y += Math.cos(f) * d; }
+  return [x, y, phi(s)];
+}
+const midline = s => { const g0 = TOE_GEO[0]; return ((g0.tip[0] - g0.bx) * g0.n[0] + (g0.tip[1] - g0.by) * g0.n[1]) * 0.5 * clamp(s / g0.L); };
+const TW = (() => { // big toe width at each step up its spine
+  const out = [];
+  for (let s = 0; s <= TOE_GEO[0].L; s += 4) {
+    const near = TD[0].map(SIDE.at).filter(q => Math.abs(q[0] - s) < 5).map(q => q[1]);
+    out.push([s, near.length > 1 ? Math.max(...near) - Math.min(...near) : 0]);
+  }
+  return out;
+})();
+const squeezeAt = d => 0.56 * G(d / 32), bulgeAt = d => d > 0 ? G((d - 58) / 48) : 0;
+function bulgeGain() { // area conservation: what the grip takes out, the part above the hand takes in
+  let lost = 0, room = 0;
+  TW.forEach(([s, w]) => { const r = smooth(0, 0.22 * TOE_GEO[0].L, s), d = s - ST.s; lost += w * r * squeezeAt(d); room += w * r * bulgeAt(d); });
+  return Math.min(0.42, 0.6 * lost / Math.max(room, 1)); // the rest of it goes into length
+}
+function strokeToe(p) {
+  const g0 = TOE_GEO[0], rx = p[0] - g0.bx, ry = p[1] - g0.by;
+  const s = rx * g0.a[0] + ry * g0.a[1], l = rx * g0.n[0] + ry * g0.n[1];
+  if (s <= 0) return p;
+  const g = clamp(ST.g, -0.4, 1.25), d = s - ST.s, rise = smooth(0, 0.22 * g0.L, s);
+  const f = Math.max(0.35, 1 + g * rise * (-squeezeAt(d) + bulgeGain() * bulgeAt(d)) - 0.45 * ST.ez * rise);
+  const w = midline(s) + (l - midline(s)) * f, [x, y, a] = toeSpine(s * (1 + ST.ez));
+  const swell = 26 * clamp(g, 0, 1) * smooth(0, 90, d); // the part above the hand plumps upward
+  const L2 = x + swell * Math.sin(a) + w * Math.cos(a), S2 = y + swell * Math.cos(a) - w * Math.sin(a);
+  return [g0.bx + g0.a[0] * S2 + g0.n[0] * L2, g0.by + g0.a[1] * S2 + g0.n[1] * L2];
+}
+function toeLocal(x, y) { // screen point -> [along, sideways] on the big toe
+  const vx = (x - OX0) / S - GXF.bx, vy = (y - OY) / S - GXF.by;
+  return SIDE.at([150 + vx * GXF.c + vy * GXF.s, 180 - vx * GXF.s + vy * GXF.c]);
+}
+function strokeZone(x, y) { // the lower part of the big toe is for stroking; its tip and left flank are for pinching
+  if (!TOE_SCR.length || !inPoly(x, y, TOE_SCR[0]) || toeAt(x, y) !== 0) return false;
+  const [s, l] = toeLocal(x, y);
+  return s < 0.6 * TOE_GEO[0].L && !(l < -0.55 * SIDE.l0 && s > SIDE.s0 - 28);
+}
+function stepToes(dt, active, tgt) {
+  const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
+  TS.forEach((q, i) => {
+    const on = i === active, { a, n: side, L, max } = TOE_GEO[i];
+    if (q.on && !on) { // letting go flicks it sideways too, so it jiggles and doesn't just slide home
+      const kick = 1.8 * (q.x * a[0] + q.y * a[1]);
+      q.vx += side[0] * kick; q.vy += side[1] * kick;
+    }
+    q.on = on;
+    const tx = on ? tgt[0] : 0, ty = on ? tgt[1] : 0, k = on ? 420 : 230, c = on ? 34 : 12; // released: heavy, a fat thud and a slow settle
+    const tp = on ? 0.46 + 0.16 * Math.min(1, Math.hypot(tx, ty) / max) : 0;
+    for (let j = 0; j < n; j++) {
+      q.vx += (k * (tx - q.x) - c * q.vx) * h; q.vy += (k * (ty - q.y) - c * q.vy) * h;
+      q.x += q.vx * h; q.y += q.vy * h;
+      q.vp += (420 * (tp - q.p) - (on ? 34 : 24) * q.vp) * h; q.p = clamp(q.p + q.vp * h, -0.3, 0.82);
+      const back = q.x * a[0] + q.y * a[1], lim = -0.14 * L; // it may squash on the rebound, but never fold into itself
+      if (back < lim) {
+        q.x -= (back - lim) * a[0]; q.y -= (back - lim) * a[1];
+        const vb = Math.min(0, q.vx * a[0] + q.vy * a[1]); q.vx -= vb * a[0]; q.vy -= vb * a[1];
+      }
+    }
+  });
+}
+function deformToe(i, p) { // drawn up into a tent that narrows to where the fingers hold it
+  const q = TS[i];
+  if (Math.abs(q.x) + Math.abs(q.y) + Math.abs(q.p) * 40 < 0.02) return p;
+  const geo = TOE_GEO[i], rx = p[0] - geo.bx, ry = p[1] - geo.by;
+  const s = rx * geo.a[0] + ry * geo.a[1], l = rx * geo.n[0] + ry * geo.n[1];
+  const t = clamp(s / geo.L), w = t * t * (1.6 - 0.6 * t); // the pull gathers toward the tip
+  const lt = (geo.tip[0] - geo.bx) * geo.n[0] + (geo.tip[1] - geo.by) * geo.n[1];
+  const squash = Math.max(0, -(q.x * geo.a[0] + q.y * geo.a[1]) / geo.L); // fattens when it bounces short
+  const dl = -(l - lt) * q.p * t * t * t + l * squash * 2.2 * t * (1 - t);
+  return [p[0] + q.x * w + geo.n[0] * dl, p[1] + q.y * w + geo.n[1] * dl];
+}
+let GXF = { bx: 150, by: 180, c: 1, s: 0 }, TOE_SCR = []; // toe group transform and last drawn toe outlines (for picking)
+function inPoly(x, y, p) {
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++)
+    if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c;
+  return c;
+}
+function toeAt(x, y) { for (let i = TOE_SCR.length - 1; i >= 0; i--) if (inPoly(x, y, TOE_SCR[i])) return i; return -1; }
+function tipScreen(i) {
+  const tp = TOE_GEO[i].tip, q = TS[i], dx = tp[0] + q.x - 150, dy = tp[1] + q.y - 180;
+  return [OX0 + (GXF.bx + dx * GXF.c - dy * GXF.s) * S, OY + (GXF.by + dx * GXF.s + dy * GXF.c) * S];
+}
+
+// pinch hand, traced from the drawing and shown at the angle it was drawn
+const PINCH_OUT = [[37,90],[37,77],[49,60],[65,48],[90,41],[130,42],[148,47],[165,57],[195,65],[215,64],[240,56],[275,54],[310,57],[345,66],[375,80],[400,98],[413,118],[420,140],[416,168],[402,196],[378,219],[352,231],[334,242],[326,260],[323,284],[310,297],[291,305],[272,300],[258,284],[252,263],[246,274],[232,281],[212,282],[198,274],[191,261],[188,238],[180,216],[164,200],[148,179],[128,196],[101,229],[88,235],[75,231],[63,214],[57,190],[63,174],[85,146],[110,128],[137,119],[122,115],[95,115],[70,111],[45,105]];
+const PINCH_IN = [[253,262],[253,235],[250,205],[239,190],[236,172],[243,158],[262,159],[290,166],[292,184],[284,198],[266,215],[256,238]];
+const PINCH_AT = [253, 258]; // where the two fingers meet: this is what holds the toe
+const HS_AIM = 0.95;
 // open hand (traced) and fist, resampled to the same point count so the hand can morph between them
 const HAND_OPEN = [[270,12],[300,14],[318,35],[318,95],[330,120],[350,132],[380,148],[400,170],[408,200],[407,240],[398,270],[380,300],[345,325],[300,342],[255,352],[200,355],[150,360],[120,372],[90,378],[68,375],[54,355],[56,335],[70,320],[100,305],[135,295],[158,288],[162,275],[152,268],[110,265],[60,268],[30,262],[22,245],[30,225],[50,208],[90,200],[140,202],[172,205],[178,192],[165,182],[120,180],[70,178],[40,170],[27,155],[35,135],[60,122],[100,118],[140,125],[185,133],[235,136],[252,125],[250,100],[225,85],[215,60],[222,35],[240,18]].map(([x, y]) => [(x - 290) * 0.5, (y - 235) * 0.5]);
 function resample(p, n) {
@@ -75,6 +220,7 @@ function resample(p, n) {
   }
   return out;
 }
+const AIM = [0, 0]; // the mouse sits at the center of the open hand
 const NH = 96;
 const HOPEN = resample(dense(HAND_OPEN), NH), HFIST = resample(dense([...PALM.slice(7), ...PALM.slice(0, 7)]), NH);
 
@@ -91,7 +237,7 @@ for (let y = 0; y <= 700; y++) {
 }
 let A0 = 0; for (let y = 170; y <= 645; y += 3) A0 += W0[y] * 3;
 
-const S = 1.11, OY = 70, OX0 = 600 - 150 * S, HS = 0.95; // foot scale, top margin, left offset, hand scale
+const S = 1.11, OY = 210, OX0 = 600 - 150 * S, HS = HS_AIM; // foot scale, top margin, left offset, hand scale
 let HYO = null; // manual mode: grip row chosen by the mouse
 const handY = u => HYO !== null ? HYO : tri(u, 335, 420, 520);
 
@@ -155,12 +301,17 @@ function foot(P, T) {
     const cx = cxAt(y), f = P.fy(y, P.k);
     return out(cx + (x - cx) * f, P.ys(y, P.k));
   }), true);
-  // the toes are one rigid group clipped to the top edge: they ride the bent foot and tilt with it
+  // the toes ride the bent foot as a group, but each can also be pinched and stretched on its own
   const ay = P.ys(180, P.k), [bx, by] = rotP(150, ay), ph = phiAt((PY - ay) / SPAN), c = Math.cos(ph), s = Math.sin(ph);
-  TD.forEach(t => poly(t.map(([x, y]) => {
+  GXF = { bx, by, c, s };
+  TOE_SCR = TD.map((t, i) => t.map(p0 => {
+    let [x, y] = deformToe(i, p0);
+    if (i === 0) { const k = strokeToe(p0); x += k[0] - p0[0]; y += k[1] - p0[1]; }
+    if (i === 0) { const d = deformSide(p0); x += d[0]; y += d[1]; }
     const dx = x - 150, dy = y - 180;
     return [OX0 + (bx + dx * c - dy * s) * S, OY + (by + dx * s + dy * c) * S];
-  }), true));
+  }));
+  TOE_SCR.forEach(pts => poly(pts, true));
 }
 
 function smoothClosed(p) {
@@ -173,16 +324,41 @@ function smoothClosed(p) {
   }
   g.closePath(); g.fillStyle = css('--bg'); g.fill(); g.stroke();
 }
+let HROT = null, HSZ = 1; // angle override and size, for gripping the big toe
 let HYS = null; // manual mode: hand's screen y
 function hand(ox, u, grip, P, T) {
   const hy = HYS !== null ? HYS : OY + S * rotP(cxAt(P.hyO), P.hyO)[1];
   const sx = 1, sy = 1; // the hand never squashes or stretches; only the open/fist morph changes its shape
-  const ph = phiAt((PY - P.hyO) / SPAN), c = Math.cos(ph), s = Math.sin(ph); // palm tilts with the bend there
+  const ph = HROT === null ? phiAt((PY - P.hyO) / SPAN) : HROT, c = Math.cos(ph), s = Math.sin(ph); // palm tilts with the bend there
   const gm = clamp(grip, 0, 1); // 0 = open hand, 1 = fist (clamped so the release bounce can't over-stretch the fingers)
   smoothClosed(HOPEN.map((p, i) => {
-    const X = lerp(p[0], HFIST[i][0], gm) * sx * HS, Y = lerp(p[1], HFIST[i][1], gm) * sy * HS;
+    const X = lerp(p[0], HFIST[i][0], gm) * sx * HS * HSZ, Y = lerp(p[1], HFIST[i][1], gm) * sy * HS * HSZ;
     return [ox + X * c - Y * s, hy + X * s + Y * c];
   }));
+}
+
+let ready = false, pg = 0, PP = [0, 0]; // pinch ready (near the toes), glide from mouse to toe, pinch point
+function nearToe(x, y) { // closest toe and its distance
+  let best = -1, bd = 1e9;
+  TOE_SCR.forEach((p, i) => {
+    const d = inPoly(x, y, p) ? 0 : Math.min(...p.map(q => Math.hypot(q[0] - x, q[1] - y)));
+    if (d <= bd) { bd = d; best = i; }
+  });
+  return [best, bd];
+}
+function pinchReach(x, y, r) { // generous around the toes, but never down over the foot body
+  const [i, d] = nearToe(x, y);
+  if (d === 0) return true;
+  if (i < 0 || d >= r) return false;
+  const vx = (x - OX0) / S - GXF.bx, vy = (y - OY) / S - GXF.by;
+  return 180 - vx * GXF.s + vy * GXF.c < TOE_GEO[i].by - 8; // above that toe's base
+}
+function drawPinch(dt) {
+  pg += ((M.toe >= 0 ? 1 : 0) - pg) * (1 - Math.exp(-dt * 18));
+  if (M.toe >= 0) { const [tx, ty] = M.toe === 5 ? TOE_SCR[0][SIDE.idx] : tipScreen(M.toe), a = TOE_GEO[M.toe].a; PP = [tx - a[0] * 10, ty - a[1] * 10]; }
+  const x = lerp(M.x, PP[0], pg), y = lerp(M.y, PP[1], pg), K = 0.42;
+  const f = ([px, py]) => [x + (px - PINCH_AT[0]) * K, y + (py - PINCH_AT[1]) * K];
+  smoothClosed(PINCH_OUT.map(f)); smoothClosed(PINCH_IN.map(f));
 }
 
 // ---- timeline (seconds) ----
@@ -207,17 +383,20 @@ function stepGrip(dt, target, k, c) {
   for (let i = 0; i < n; i++) { gv += (k * (target - gx) - c * gv) * h; gx += gv * h; }
 }
 
+let grab = 0; // manual: 0 = hand hangs off the mouse by its middle finger, 1 = wrapped on the foot
+let vsf = 0;
+let lastGrip = [0, 0], prevS = null;
 let prevMy = null, vf = 0; // manual: last mouse row and its smoothed vertical speed
 let mode = 'auto', T0 = 0;
-const M = { x: 900, y: 330, tx: 900, ty: 330, down: false, grabbed: false };
+const M = { x: 900, y: 330, tx: 900, ty: 330, down: false, grabbed: false, toe: -1 };
 
 function frame(ms) {
   const T = ms / 1000;
   const dt = Math.min(0.033, Math.max(0, (ms - lastMs) / 1000)); lastMs = ms;
-  let u = 0, v = 0, ox = 1400, torque = 0, lift = 0, showHand = false;
+  let tugLift = 0, u = 0, v = 0, ox = 1400, torque = 0, lift = 0, showHand = false, toeT = [0, 0];
 
   if (mode === 'auto') {
-    HYO = null; HYS = null;
+    HYO = null; HYS = null; HROT = null; HSZ = 1;
     const t = (T - T0) % LOOP;
     if (t >= T_SLIDE && t < T_RELEASE) {
       const lt = t - T_SLIDE;
@@ -242,13 +421,52 @@ function frame(ms) {
     const kk = 1 - Math.exp(-dt * 22);
     M.x += (M.tx - M.x) * kk; M.y += (M.ty - M.y) * kk;
     const mxo = (M.x - OX0) / S, myo = (M.y - OY) / S;
-    if (!M.down) M.grabbed = false;
-    else if (!M.grabbed && myo > 185 && myo < 630 &&
-             Math.abs(mxo - rotP(cxAt(myo), myo)[0]) < W0[clamp(Math.round(myo), 0, 700)] / 2 + 25) {
-      M.grabbed = true; HYO = clamp(myo, 300, 520);
+    if (!M.down) { M.grabbed = false; M.toe = -1; M.stroke = false; }
+    else if (!M.grabbed && !M.stroke && M.toe < 0 && strokeZone(M.x, M.y)) {
+      M.stroke = true; ST.s = clamp(toeLocal(M.x, M.y)[0], 30, 0.7 * TOE_GEO[0].L); prevS = null;
     }
+    else if (!M.grabbed && !M.stroke && M.toe < 0) {
+      let ti = ready ? nearToe(M.x, M.y)[0] : -1;
+      if (ti === 0) { // which grip on the big toe: its left flank or its tip
+        const vx = (M.x - OX0) / S - GXF.bx, vy = (M.y - OY) / S - GXF.by;
+        const [as, al] = SIDE.at([150 + vx * GXF.c + vy * GXF.s, 180 - vx * GXF.s + vy * GXF.c]);
+        if (al < -0.55 * SIDE.l0 && Math.abs(as - SIDE.s0) < 50) ti = 5;
+      }
+      if (ti >= 0) { M.toe = ti; M.from = [M.x, M.y]; }                              // pinch a single toe
+      else if (myo > 185 && myo < 630 &&
+               Math.abs(mxo - rotP(cxAt(myo), myo)[0]) < W0[clamp(Math.round(myo), 0, 700)] / 2 + 25) {
+        M.grabbed = true; HYO = clamp(myo, 300, 520);                                 // or grab the foot itself
+      }
+    }
+    if (M.toe >= 0) { // the pinched spot is pulled by how far the mouse has moved since taking hold
+      const mx = (M.x - M.from[0]) / S, my = (M.y - M.from[1]) / S;
+      const dx = mx * GXF.c + my * GXF.s, dy = -mx * GXF.s + my * GXF.c;
+      toeT = M.toe === 5 ? limitSide(dx, dy) : limitPull(M.toe, dx, dy);
+      // the same tug hauls hard on the whole foot
+      const dm = Math.hypot(mx, my) || 1, F = 125 * Math.tanh(dm / 280);
+      torque += (-(GXF.by - PY) * mx + (GXF.bx - PX) * my) / dm * F / SPAN;
+      tugLift = EZ_K * clamp(-my * 0.0001, -0.012, 0.03);
+    }
+    let bend = 0, stretch = 0;
+    if (M.stroke) {
+      const [ms, ml] = toeLocal(M.x, M.y);
+      ST.s += (clamp(ms, 30, 0.62 * TOE_GEO[0].L) - ST.s) * (1 - Math.exp(-dt * 9)); // the grip drags behind the mouse, so every tug hauls on the toe
+      const off = ml - midline(ST.s);
+      bend = clamp(1.3 * Math.atan2(off, Math.max(ST.s, 60)), -1.05, 0.45); // swing the gripped spot all the way over to the hand
+      const vs = prevS === null ? 0 : (ms - prevS) / Math.max(dt, 0.001); prevS = ms;
+      vsf += (clamp(vs, -2000, 2000) - vsf) * (1 - Math.exp(-dt * 15));
+      const up = clamp(vsf * 0.00022, -0.04, 0.14) + clamp((ms - ST.s) * 0.0028, -0.04, 0.3);
+      stretch = 190 * up;
+      tugLift = EZ_K * clamp(0.18 * up, -0.01, 0.06); // and the upward tug carries into the foot
+      torque += 30 * Math.tanh(off / 150);
+    } else vsf = 0;
+    stepStroke(dt, M.stroke, bend, stretch + 2 * ST.gv);
+    const overToe = M.stroke || (!M.down && strokeZone(M.x, M.y));
+    HSZ += ((overToe ? 0.8 : 1) - HSZ) * (1 - Math.exp(-dt * 14));
+    ready = M.toe >= 0 || (!overToe && !M.grabbed && pinchReach(M.x, M.y, ready ? 115 : 95));
     stepGrip(dt, M.grabbed ? 1 : 0, M.grabbed ? 260 : 300, M.grabbed ? 26 : 17);
     let offset = 0, pull = 0;
+    lift = tugLift;
     if (M.grabbed) {
       const prev = HYO;
       HYO += (clamp(myo, 300, 520) - HYO) * (1 - Math.exp(-dt * 30)); // slide along the foot
@@ -265,28 +483,45 @@ function frame(ms) {
       const Fm = 650 * Math.tanh(dm / 650), Fx = Fm * dxm / dm, Fy = Fm * dym / dm;
       pull = (-(fy - PY) * Fx + (fx - PX) * Fy) / SPAN * (1 - 0.4 * clamp((HYO - 300) / 220, 0, 1));
       ox = fxS; HYS = OY + S * fy;                                       // ...but the hand stays clamped on the spine
-    } else { ox = M.x; HYS = M.y; prevMy = null; vf = 0; }
+    } else { prevMy = null; vf = 0; }
+    // free hand: the mouse sits on the middle finger. Grabbing glides it onto the foot instead of jumping.
+    const holding = M.grabbed || M.stroke;
+    grab += ((holding ? 1 : 0) - grab) * (1 - Math.exp(-dt * 18));
+    let hp = phiAt((PY - (HYO === null ? 420 : HYO)) / SPAN);
+    HROT = null;
+    if (overToe || (HSZ < 0.98 && !M.grabbed)) {
+      const g0 = TOE_GEO[0], [x, y, f] = toeSpine(ST.s * (1 + ST.ez)), m = midline(ST.s);
+      const lx = g0.bx + g0.a[0] * y + g0.n[0] * (x + m) - 150, ly = g0.by + g0.a[1] * y + g0.n[1] * (x + m) - 180;
+      hp = HROT = Math.atan2(g0.a[0], -g0.a[1]) + Math.atan2(GXF.s, GXF.c) + f;
+      if (M.stroke) { ox = OX0 + S * (GXF.bx + lx * GXF.c - ly * GXF.s); HYS = OY + S * (GXF.by + lx * GXF.s + ly * GXF.c); }
+    }
+    const freeX = M.x - HSZ * (AIM[0] * Math.cos(hp) - AIM[1] * Math.sin(hp)), freeY = M.y - HSZ * (AIM[0] * Math.sin(hp) + AIM[1] * Math.cos(hp));
+    if (holding) { ox = lerp(freeX, ox, grab); HYS = lerp(freeY, HYS, grab); lastGrip = [ox, HYS]; }
+    else { ox = lerp(freeX, lastGrip[0], grab); HYS = lerp(freeY, lastGrip[1], grab); }
     const hy0 = HYO === null ? 420 : HYO;
     u = hy0 <= 420 ? clamp((hy0 - 420) / 85, -1, 0) : clamp((hy0 - 420) / 100, 0, 1);
     const held = M.grabbed || Math.abs(gx) > 0.03;
-    torque = (M.grabbed ? pull : 0) - (held ? ((PY - hy0) / SPAN) * 6 * gv : 0);
-    showHand = true;
+    torque += (M.grabbed ? pull : 0) - (held ? ((PY - hy0) / SPAN) * 6 * gv : 0);
+    showHand = !ready;
   }
 
   bl += (0.5 + 0.4 * clamp(v / 4, -1, 1) - bl) * (1 - Math.exp(-dt * 12));
+
+  stepToes(dt, mode === 'manual' ? M.toe : -1, toeT);
   stepFoot(dt, torque, 2 * gv + lift); buildSpine();
   const P = shape(u, gx, bl);
   g.fillStyle = css('--bg'); g.fillRect(0, 0, cv.width, cv.height);
   g.strokeStyle = css('--ink'); g.lineWidth = 2.5; g.lineCap = 'round'; g.lineJoin = 'round';
   foot(P, T);
-  if (showHand) hand(ox, u, gx, P, T);
+  if (showHand) hand(ox, u, mode === 'manual' && (M.stroke || HROT !== null) ? ST.g : gx, P, T);
+  if (mode === 'manual' && ready) drawPinch(dt);
   requestAnimationFrame(frame);
 }
 
 // ---- mode toggle + mouse ----
 function setMode(m) {
-  mode = m; M.down = false; M.grabbed = false;
-  if (m === 'auto') T0 = performance.now() / 1000; else { M.x = M.tx = 900; M.y = M.ty = 330; HYO = null; }
+  ready = false; pg = 0; M.stroke = false; HSZ = 1; HROT = null; mode = m; M.down = false; M.grabbed = false; M.toe = -1;
+  if (m === 'auto') T0 = performance.now() / 1000; else { M.x = M.tx = 800; M.y = M.ty = 470; HYO = null; grab = 0; }
   cv.style.cursor = m === 'manual' ? 'none' : 'default';
   document.querySelectorAll('#mode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
 }
